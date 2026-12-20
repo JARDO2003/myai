@@ -6,7 +6,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
+const os = require('node:os');
+
+// Sur Vercel (et autres hébergements serverless), le dossier du projet est en lecture seule :
+// on écrit dans le dossier temporaire. Les données y sont éphémères (jeu de démonstration).
+const DATA_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'comptabot')
+  : path.join(__dirname, '..', 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 function hashPassword(password, salt = crypto.randomBytes(8).toString('hex')) {
@@ -98,18 +104,28 @@ let state = null;
 
 function load() {
   if (state) return state;
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (fs.existsSync(DB_FILE)) {
-    state = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-  } else {
-    state = seed();
-    persist();
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(DB_FILE)) {
+      state = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+      return state;
+    }
+  } catch (e) {
+    console.error('[db] lecture impossible, démarrage en mémoire :', e.message);
   }
+  state = seed();
+  persist();
   return state;
 }
 
+// L'échec d'écriture ne doit jamais faire tomber l'application : l'état reste en mémoire.
 function persist() {
-  fs.writeFileSync(DB_FILE, JSON.stringify(state, null, 2));
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(DB_FILE, JSON.stringify(state, null, 2));
+  } catch (e) {
+    console.error('[db] écriture impossible, données conservées en mémoire :', e.message);
+  }
 }
 
 function resetDemo() {
