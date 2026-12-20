@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ComptaBot AI</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- Connexion -->
+  <main id="login" class="login hidden">
+    <section class="login-card">
+      <div class="brand big"><span class="logo">▮▮▮</span> ComptaBot <b>AI</b></div>
+      <p class="muted">L’intelligence artificielle au service de l’organisation comptable</p>
+      <form id="login-form">
+        <label>E-mail <input id="email" type="email" required autocomplete="username"></label>
+        <label>Mot de passe <input id="password" type="password" required autocomplete="current-password"></label>
+        <button class="btn primary" type="submit">Se connecter</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+      <details open>
+        <summary>Comptes de démonstration (mot de passe : demo1234)</summary>
+        <div id="demo-accounts" class="demo"></div>
+      </details>
+    </section>
+  </main>
+
+  <!-- Application -->
+  <div id="app" class="app hidden">
+    <aside class="sidebar">
+      <div class="brand"><span class="logo">▮▮▮</span> ComptaBot <b>AI</b></div>
+      <nav id="nav">
+        <button data-view="dashboard" class="active">Tableau de bord</button>
+        <button data-view="tasks">Tâches</button>
+        <button data-view="dossiers">Dossiers clients</button>
+        <button data-view="calendar">Calendrier</button>
+        <button data-view="reports">Rapports</button>
+        <button data-view="logs" id="nav-logs" class="hidden">Journal d’activité</button>
+      </nav>
+      <div class="me">
+        <div class="avatar" id="me-avatar"></div>
+        <div><strong id="me-name"></strong><small id="me-role"></small></div>
+        <button id="logout" class="link" title="Se déconnecter">Quitter</button>
+      </div>
+    </aside>
+
+    <section class="main">
+      <header class="topbar">
+        <h1 id="view-title">Tableau de bord</h1>
+        <div class="top-actions">
+          <button id="new-task" class="btn">+ Nouvelle tâche</button>
+          <button id="toggle-chat" class="btn primary">Assistant IA</button>
+        </div>
+      </header>
+      <div id="view" class="view"></div>
+    </section>
+
+    <aside id="chat" class="chat hidden" aria-label="Assistant IA ComptaBot">
+      <header><strong>Assistant IA – ComptaBot</strong><button id="close-chat" class="link">Fermer</button></header>
+      <div id="chat-log" class="chat-log"></div>
+      <div class="chips" id="chips"></div>
+      <form id="chat-form">
+        <input id="chat-input" placeholder="Posez votre question…" autocomplete="off" maxlength="1500">
+        <button class="btn primary" type="submit">Envoyer</button>
+      </form>
+      <p class="muted tiny">L’IA assiste le travail ; les décisions comptables et fiscales restent humaines.</p>
+    </aside>
+  </div>
+
+  <dialog id="modal"><form method="dialog" id="modal-form"></form></dialog>
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
