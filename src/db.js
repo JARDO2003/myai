@@ -144,4 +144,4 @@ function log(userId, action, details = {}) {
   persist();
 }
 
-module.exports = { load, persist, resetDemo, nextId, log, verifyPassword, isoDay };
+module.exports = { load, persist, resetDemo, nextId, log, verifyPassword, isoDay, DATA_DIR };

@@ -125,3 +125,27 @@ dialog::backdrop { background: rgba(16, 32, 74, .45); }
   .me { margin-top: 0; }
   .chat { position: fixed; inset: 0; height: 100vh; z-index: 30; }
 }
+
+/* Entreprises clientes */
+tr.clickable { cursor: pointer; } tr.clickable:hover td { background: var(--violet-soft); }
+.co-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tabs { display: flex; gap: 6px; margin: 16px 0 14px; border-bottom: 1px solid var(--line); }
+.tabs button { background: none; border: 0; padding: 10px 14px; color: var(--muted); border-bottom: 3px solid transparent; font-weight: 600; }
+.tabs button.on { color: var(--violet); border-color: var(--violet); }
+.rubs { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.rub { text-align: left; display: grid; gap: 4px; padding: 12px; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
+.rub b { color: var(--violet); font-size: 18px; } .rub span { font-weight: 600; font-size: 14px; } .rub small { color: var(--muted); }
+.rub:hover { border-color: var(--violet); } .rub.on { background: var(--violet-soft); border-color: var(--violet); }
+.rub.warn { border-style: dashed; border-color: var(--amber); } .rub.warn b { color: var(--amber); }
+.filters .inline { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.form-grid .wide { grid-column: 1 / -1; }
+fieldset.card { margin: 0; } legend { font-weight: 700; padding: 0 8px; }
+.checks { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
+label.check { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+.dl { display: grid; grid-template-columns: 40% 1fr; gap: 8px 12px; margin: 0; font-size: 14px; }
+.dl dt { color: var(--muted); } .dl dd { margin: 0; word-break: break-word; }
+.tl { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--line); display: grid; gap: 14px; }
+.tl li { position: relative; padding-left: 14px; }
+.tl li::before { content: ""; position: absolute; left: -22px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--violet); }
+.tl time { display: block; color: var(--muted); font-size: 12px; }

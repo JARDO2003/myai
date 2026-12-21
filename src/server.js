@@ -238,6 +238,8 @@ api.post('/assistant/suggest-tasks', async (req, res) => {
   }
 });
 
+api.use('/companies', require('./companies'));
+
 app.use('/api', api);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Route inconnue.' }));
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars

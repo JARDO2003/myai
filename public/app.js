@@ -4,7 +4,7 @@
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const STATUS = { a_faire: 'À faire', en_cours: 'En cours', en_attente: 'En attente', a_valider: 'À valider', terminee: 'Terminée', en_retard: 'En retard' };
   const PRIORITY = { haute: 'Haute', moyenne: 'Moyenne', basse: 'Basse' };
-  const TITLES = { dashboard: 'Tableau de bord', tasks: 'Tâches', dossiers: 'Dossiers clients', calendar: 'Calendrier et échéances', reports: 'Rapports et supervision', logs: 'Journal d’activité' };
+  const TITLES = { companies: 'Entreprises clientes', company: 'Entreprise', companyForm: 'Entreprise', dashboard: 'Tableau de bord', tasks: 'Tâches', dossiers: 'Dossiers clients', calendar: 'Calendrier et échéances', reports: 'Rapports et supervision', logs: 'Journal d’activité' };
 
   let token = sessionStorage.getItem('cb_token');
   let me = null;
@@ -75,6 +75,7 @@
   $('#logout').addEventListener('click', logout);
 
   async function start() {
+    meta = null;
     try { me = await api('/me'); } catch { return logout(); }
     $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
     $('#me-name').textContent = me.name; $('#me-role').textContent = me.roleLabel;
@@ -92,8 +93,10 @@
   $('#nav').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) go(b.dataset.view); });
   async function go(v, arg) {
     view = v;
-    document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+    const navView = { company: 'companies', companyForm: 'companies', dossier: 'dossiers' }[v] || v;
+    document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === navView));
     $('#view-title').textContent = TITLES[v];
+    $('#view').onclick = null; $('#view').onchange = null; // chaque vue installe ses propres gestionnaires
     $('#view').innerHTML = '<p class="muted">Chargement…</p>';
     try { await RENDER[v](arg); } catch (err) { $('#view').innerHTML = `<p class="error">${esc(err.message)}</p>`; }
   }
@@ -228,6 +231,194 @@
       $('#view').innerHTML = `<div class="card table-wrap"><table><thead><tr><th>Date</th><th>Utilisateur</th><th>Action</th></tr></thead><tbody>${l.map((x) => `<tr><td>${esc(new Date(x.at).toLocaleString('fr-FR'))}</td><td>${esc(x.userName)}</td><td>${esc(x.action.replaceAll('_', ' '))}</td></tr>`).join('')}</tbody></table></div>`;
     },
   };
+
+  // ---------- Entreprises clientes ----------
+  let meta = null;
+  const getMeta = async () => (meta ||= await api('/companies/meta'));
+  let coState = { tab: 'dossier', rub: null };
+  const STATUS_CLS = { en_creation: 'a_valider', actif: 'terminee', en_attente: 'en_attente', archive: 'a_faire' };
+  const fmtSize = (n) => (n < 1024 ? `${n} o` : n < 1048576 ? `${Math.round(n / 1024)} Ko` : `${(n / 1048576).toFixed(1)} Mo`);
+  const fmtDT = (iso) => new Date(iso).toLocaleString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const enc = encodeURIComponent;
+
+  async function apiForm(path, formData) {
+    const res = await fetch(`/api${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: formData });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Envoi impossible.');
+    return data;
+  }
+  async function downloadDoc(companyId, doc) {
+    const res = await fetch(`/api/companies/${enc(companyId)}/documents/${enc(doc.id)}/download`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Téléchargement impossible.');
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url; a.download = doc.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  function fieldHtml(f, v, m) {
+    const val = v ?? '';
+    const name = `name="${esc(f.key)}" id="f-${esc(f.key)}"`;
+    const req = f.required ? 'required' : '';
+    let input;
+    if (f.type === 'textarea') input = `<textarea ${name} rows="2" maxlength="${f.max || 500}">${esc(val)}</textarea>`;
+    else if (f.type === 'country') input = `<select ${name} ${req}>${Object.entries(m.countries).map(([k, c]) => `<option value="${esc(k)}" ${val === k ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>`;
+    else if (f.type === 'legalForm') input = `<select ${name} ${req}><option value="">Choisir…</option>${m.countries[$('#f-country')?.value || 'CI'].legalForms.map((x) => `<option ${val === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
+    else input = `<input ${name} ${req} type="${f.type === 'date' ? 'date' : f.type === 'email' ? 'email' : 'text'}" maxlength="${f.max || 100}" value="${esc(val)}">`;
+    return `<label class="${f.type === 'textarea' ? 'wide' : ''}">${esc(f.label)}${f.required ? ' *' : ''}${input}</label>`;
+  }
+
+  Object.assign(RENDER, {
+    async companies() {
+      const m = await getMeta();
+      $('#view').innerHTML = `
+        <div class="filters">
+          <input id="co-q" type="search" placeholder="Rechercher une entreprise…" style="min-width:240px">
+          <select id="co-status"><option value="">Tous les statuts</option>${Object.entries(m.statuses).map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select>
+          ${m.permissions.create ? '<button class="btn primary" id="co-add">+ Ajouter une entreprise</button>' : ''}
+        </div>
+        <div class="card table-wrap"><table><thead><tr><th>Entreprise</th><th>Forme</th><th>Secteur</th><th>Statut</th><th>Équipe</th><th>Dossier</th></tr></thead><tbody id="co-rows"></tbody></table></div>`;
+      const draw = async () => {
+        const list = await api(`/companies?${new URLSearchParams({ q: $('#co-q').value, status: $('#co-status').value })}`);
+        $('#co-rows').innerHTML = list.map((c) => `
+          <tr class="clickable" data-co="${esc(c.id)}"><td><strong>${esc(c.name)}</strong>${c.tradeName ? `<br><small class="muted">${esc(c.tradeName)}</small>` : ''}</td>
+          <td>${esc(c.legalForm)}</td><td>${esc(c.sector || '—')}</td><td><span class="pill ${STATUS_CLS[c.status]}">${esc(c.statusLabel)}</span></td>
+          <td>${esc(c.teamNames.map((t) => t.name.split(' ')[0]).join(', '))}</td>
+          <td>${c.missingCount ? `<span class="pill en_attente">${c.missingCount} info(s) à compléter</span>` : '<span class="pill terminee">Complet</span>'}</td></tr>`).join('')
+          || '<tr><td colspan="6" class="muted">Aucune entreprise.</td></tr>';
+      };
+      await draw();
+      let t; $('#co-q').oninput = () => { clearTimeout(t); t = setTimeout(draw, 250); };
+      $('#co-status').onchange = draw;
+      if ($('#co-add')) $('#co-add').onclick = () => go('companyForm');
+      $('#view').onclick = (e) => { const r = e.target.closest('tr[data-co]'); if (r) { coState = { tab: 'dossier', rub: null }; go('company', r.dataset.co); } };
+    },
+
+    async companyForm(id) {
+      const m = await getMeta();
+      const c = id ? await api(`/companies/${enc(id)}`) : {
+        country: 'CI', currency: m.countries.CI.currency, accountingSystem: m.countries.CI.accountingFramework,
+        chartOfAccounts: m.countries.CI.accountingFramework, teamNames: [{ id: me.id }], status: 'en_creation', permissions: { manageTeam: m.permissions.manageTeam, archive: true },
+      };
+      $('#view-title').textContent = id ? `Modifier ${c.name}` : 'Ajouter une entreprise';
+      const teamIds = new Set(c.teamNames.map((t) => t.id));
+      $('#view').innerHTML = `
+        <p><button class="link" id="back">← Retour</button></p>
+        <form id="co-form" class="grid">
+          ${m.sections.map((s) => `<fieldset class="card"><legend>${esc(s.label)}</legend><div class="form-grid">${s.fields.map((f) => fieldHtml(f, c[f.key], m)).join('')}</div></fieldset>`).join('')}
+          ${id || c.permissions.manageTeam ? `<fieldset class="card"><legend>Suivi du dossier</legend><div class="form-grid">
+            ${id ? `<label>Statut<select name="status">${Object.entries(m.statuses).map(([k, l]) => `<option value="${esc(k)}" ${c.status === k ? 'selected' : ''} ${k === 'archive' && !c.permissions.archive ? 'disabled' : ''}>${esc(l)}</option>`).join('')}</select></label>` : ''}
+            ${c.permissions.manageTeam ? `<div class="wide"><strong>Collaborateurs affectés</strong><div class="checks">${m.users.map((u) => `<label class="check"><input type="checkbox" name="team" value="${esc(u.id)}" ${teamIds.has(u.id) ? 'checked' : ''}> ${esc(u.name)} <small class="muted">${esc(u.roleLabel)}</small></label>`).join('')}</div></div>` : ''}
+          </div></fieldset>` : ''}
+          <div><button class="btn primary" type="submit">${id ? 'Enregistrer' : 'Créer le dossier numérique'}</button></div>
+        </form>`;
+      $('#back').onclick = () => (id ? go('company', id) : go('companies'));
+      const form = $('#co-form');
+      form.elements.country.onchange = () => { // met à jour devise, formes juridiques et référentiel selon le pays
+        const cfg = m.countries[form.elements.country.value];
+        form.elements.currency.value = cfg.currency;
+        if (form.elements.accountingSystem) form.elements.accountingSystem.value = cfg.accountingFramework;
+        form.elements.legalForm.innerHTML = '<option value="">Choisir…</option>' + cfg.legalForms.map((x) => `<option>${esc(x)}</option>`).join('');
+      };
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const body = {};
+        m.sections.forEach((s) => s.fields.forEach((f) => { body[f.key] = form.elements[f.key].value; }));
+        if (form.elements.status) body.status = form.elements.status.value;
+        if (c.permissions.manageTeam) body.teamIds = [...form.querySelectorAll('input[name=team]:checked')].map((i) => i.value);
+        try {
+          const r = id ? await api(`/companies/${enc(id)}`, { method: 'PATCH', body }) : await api('/companies', { method: 'POST', body });
+          toast(id ? 'Entreprise mise à jour.' : 'Dossier numérique créé.');
+          coState = { tab: 'dossier', rub: null }; go('company', r.id);
+        } catch (err) { toast(err.message); }
+      };
+    },
+
+    async company(id) {
+      const [c, m] = await Promise.all([api(`/companies/${enc(id)}`), getMeta()]);
+      $('#view-title').textContent = c.name;
+      const rubLabel = (r) => (r === m.toClassify ? 'À classer' : `${r} — ${m.rubriques.find((x) => x.id === r)?.label || r}`);
+      const rubOptions = m.rubriques.map((r) => `<option value="${esc(r.id)}">${esc(r.id)} — ${esc(r.label)}</option>`).join('');
+      $('#view').innerHTML = `
+        <p><button class="link" id="back">← Entreprises clientes</button></p>
+        <div class="card co-head"><div><h2 style="font-size:20px;margin:0">${esc(c.name)}</h2>
+          <p class="muted" style="margin:4px 0 0">${esc(c.legalForm)} · ${esc(c.sector || 'Secteur non renseigné')} · ${esc(c.countryName)} · ${esc(c.currency)}</p></div>
+          <div><span class="pill ${STATUS_CLS[c.status]}">${esc(c.statusLabel)}</span> ${c.permissions.edit ? '<button class="btn small" id="co-edit">Modifier</button>' : ''}</div></div>
+        ${c.missingInfo.length ? `<div class="alert warning" style="margin-top:12px">Informations à compléter : ${esc(c.missingInfo.join(', '))}.</div>` : ''}
+        <div class="tabs" id="tabs">${[['dossier', 'Dossier numérique'], ['infos', 'Informations'], ['history', 'Historique']].map(([k, l]) => `<button data-tab="${k}" class="${coState.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <div id="tab"></div>`;
+      $('#back').onclick = () => go('companies');
+      if ($('#co-edit')) $('#co-edit').onclick = () => go('companyForm', id);
+      $('#tabs').onclick = (e) => { const b = e.target.closest('button[data-tab]'); if (b) { coState.tab = b.dataset.tab; document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x === b)); drawTab(); } };
+
+      async function drawDocs() {
+        const p = new URLSearchParams();
+        if (coState.rub) p.set('rubrique', coState.rub);
+        ['q', 'from', 'to'].forEach((k) => { const v = $(`#d-${k}`)?.value; if (v) p.set(k, v); });
+        const docs = await api(`/companies/${enc(id)}/documents?${p}`);
+        $('#docs').innerHTML = docs.map((d) => `<li class="row"><div class="grow"><span class="title">${esc(d.name)}</span>
+          <small>${esc(rubLabel(d.rubrique))} · ${esc(fmtSize(d.size))} · ${esc(d.uploadedByName)} · ${esc(fmtDT(d.uploadedAt))}${d.note ? ` · ${esc(d.note)}` : ''}</small></div>
+          ${d.rubrique === m.toClassify ? `<select data-reclass="${esc(d.id)}" aria-label="Classer"><option value="">Classer dans…</option>${rubOptions}</select>` : ''}
+          <button class="btn small" data-dl="${esc(d.id)}" data-name="${esc(d.name)}">Télécharger</button>
+          ${c.permissions.deleteDocuments ? `<button class="btn small" data-del="${esc(d.id)}">Supprimer</button>` : ''}</li>`).join('') || '<li class="muted">Aucun document.</li>';
+      }
+
+      async function drawTab() {
+        const tab = $('#tab');
+        $('#view').onclick = null; $('#view').onchange = null;
+        if (coState.tab === 'dossier') {
+          const counts = c.documentCounts;
+          tab.innerHTML = `
+            <div class="rubs">${m.rubriques.map((r) => `<button type="button" class="rub ${coState.rub === r.id ? 'on' : ''}" data-rub="${esc(r.id)}" title="${esc(r.hint)}"><b>${esc(r.id)}</b><span>${esc(r.label)}</span><small>${counts[r.id] || 0} document(s)</small></button>`).join('')}
+              ${counts[m.toClassify] ? `<button type="button" class="rub warn ${coState.rub === m.toClassify ? 'on' : ''}" data-rub="${esc(m.toClassify)}"><b>?</b><span>À classer</span><small>${counts[m.toClassify]} document(s) à confirmer</small></button>` : ''}</div>
+            <div class="card" style="margin-top:14px">
+              <h2>${coState.rub ? esc(rubLabel(coState.rub)) : 'Tous les documents'}</h2>
+              <div class="filters"><input id="d-q" type="search" placeholder="Rechercher par nom ou note…"><label class="inline">Du <input id="d-from" type="date"></label><label class="inline">au <input id="d-to" type="date"></label>
+                ${coState.rub ? '<button class="btn small" id="d-all">Voir toutes les rubriques</button>' : ''}</div>
+              <form id="up-form" class="filters"><select id="up-rub"><option value="">À classer plus tard</option>${rubOptions}</select>
+                <input id="up-file" type="file" multiple accept="${m.upload.extensions.map((x) => `.${x}`).join(',')}" required>
+                <button class="btn primary small" type="submit">Importer</button>
+                <small class="muted">Max. ${m.upload.maxBytes / 1048576} Mo par fichier (${esc(m.upload.extensions.join(', '))})</small></form>
+              <ul class="list" id="docs"></ul></div>`;
+          if (coState.rub && coState.rub !== m.toClassify) $('#up-rub').value = coState.rub;
+          await drawDocs();
+          let t; ['#d-q', '#d-from', '#d-to'].forEach((s) => { $(s).oninput = () => { clearTimeout(t); t = setTimeout(drawDocs, 250); }; });
+          if ($('#d-all')) $('#d-all').onclick = () => { coState.rub = null; RENDER.company(id); };
+          $('#up-form').onsubmit = async (e) => {
+            e.preventDefault();
+            const files = [...$('#up-file').files]; const errs = []; let ok = 0;
+            for (const f of files) {
+              if (f.size > m.upload.maxBytes) { errs.push(`${f.name} : trop volumineux`); continue; }
+              const fd = new FormData(); fd.append('rubrique', $('#up-rub').value); fd.append('file', f);
+              try { await apiForm(`/companies/${enc(id)}/documents`, fd); ok++; } catch (err) { errs.push(err.message.startsWith(f.name) ? err.message : `${f.name} : ${err.message}`); }
+            }
+            toast(`${ok} document(s) importé(s)${errs.length ? ` · ${errs.join(' · ')}` : ''}`);
+            if (ok) RENDER.company(id);
+          };
+          $('#view').onclick = async (e) => {
+            const rub = e.target.closest('[data-rub]'); const dl = e.target.closest('[data-dl]'); const del = e.target.closest('[data-del]');
+            if (rub) { coState.rub = rub.dataset.rub; return RENDER.company(id); }
+            if (dl) { try { await downloadDoc(id, { id: dl.dataset.dl, name: dl.dataset.name }); } catch (err) { toast(err.message); } }
+            if (del && confirm('Supprimer définitivement ce document ? L’opération sera inscrite dans l’historique.')) {
+              try { await api(`/companies/${enc(id)}/documents/${enc(del.dataset.del)}`, { method: 'DELETE' }); toast('Document supprimé.'); RENDER.company(id); } catch (err) { toast(err.message); }
+            }
+          };
+          $('#view').onchange = async (e) => {
+            const s = e.target.closest('[data-reclass]'); if (!s || !s.value) return;
+            try { await api(`/companies/${enc(id)}/documents/${enc(s.dataset.reclass)}`, { method: 'PATCH', body: { rubrique: s.value } }); toast('Document classé.'); RENDER.company(id); } catch (err) { toast(err.message); }
+          };
+        } else if (coState.tab === 'infos') {
+          tab.innerHTML = `<div class="grid cols">${c.sections.map((s) => `<div class="card"><h2>${esc(s.label)}</h2><dl class="dl">${s.fields.map((f) => `<dt>${esc(f.label)}</dt><dd>${c[f.key] ? esc(c[f.key]) : '<span class="muted">—</span>'}</dd>`).join('')}</dl></div>`).join('')}
+            <div class="card"><h2>Suivi</h2><dl class="dl"><dt>Responsable de mission</dt><dd>${esc(c.chefMissionName)}</dd><dt>Équipe affectée</dt><dd>${esc(c.teamNames.map((t) => t.name).join(', '))}</dd></dl>
+            ${c.permissions.seeSensitive ? '' : '<p class="muted tiny">Les informations juridiques et fiscales sont réservées aux autres profils.</p>'}</div></div>`;
+        } else {
+          const ev = await api(`/companies/${enc(id)}/events`);
+          tab.innerHTML = `<div class="card"><h2>Historique du dossier</h2><ol class="tl">${ev.map((e) => `<li><time>${esc(fmtDT(e.at))}</time><div>${esc(e.label)}<small class="muted"> — ${esc(e.userName)}</small></div></li>`).join('') || '<li class="muted">Aucun événement.</li>'}</ol></div>`;
+        }
+      }
+      await drawTab();
+    },
+  });
 
   // ---------- Actions ----------
   async function changeStatus(id, status) {

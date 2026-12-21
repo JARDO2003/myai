@@ -1,0 +1,9 @@
+rules_version = '2';
+// Les pièces justificatives ne sont accessibles que via le backend (contrôle des droits côté serveur).
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

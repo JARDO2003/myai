@@ -10,6 +10,8 @@
   },
   "engines": { "node": ">=20.6" },
   "dependencies": {
-    "express": "^4.19.2"
+    "express": "^4.19.2",
+    "firebase-admin": "^13.0.0",
+    "multer": "^2.0.0"
   }
 }
