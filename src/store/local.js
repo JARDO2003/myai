@@ -27,10 +27,16 @@ function seedCompanies() {
 
 function state() {
   const s = db.load();
+  let dirty = false;
   if (!s.companies) {
     Object.assign(s, seedCompanies());
-    db.persist();
+    dirty = true;
   }
+  for (const name of ['company_folders', 'company_accounts', 'company_journals', 'company_exercises', 'company_entries']) {
+    if (!s[name]) { s[name] = []; dirty = true; }
+  }
+  if (!s.counters) { s.counters = {}; dirty = true; }
+  if (dirty) db.persist();
   return s;
 }
 
@@ -97,6 +103,40 @@ const store = {
     state().company_events.push(e);
     db.persist();
     return e;
+  },
+
+  // ---- Accès générique (dossiers, comptabilité) ----
+  async find(name, where = {}) {
+    const rows = state()[name].filter((r) => Object.entries(where).every(([k, v]) => r[k] === v));
+    return clone(rows);
+  },
+  async get(name, id) {
+    const r = state()[name].find((x) => x.id === id);
+    return r ? clone(r) : null;
+  },
+  async insert(name, data) {
+    const r = { id: db.nextId(name.slice(0, 3)), ...data };
+    state()[name].push(r);
+    db.persist();
+    return clone(r);
+  },
+  async patch(name, id, patch) {
+    const r = state()[name].find((x) => x.id === id);
+    Object.assign(r, patch);
+    db.persist();
+    return clone(r);
+  },
+  async remove(name, id) {
+    const s = state();
+    s[name] = s[name].filter((x) => x.id !== id);
+    db.persist();
+  },
+  // Compteur séquentiel (numérotation des écritures).
+  async nextSeq(key) {
+    const s = state();
+    s.counters[key] = (s.counters[key] || 0) + 1;
+    db.persist();
+    return s.counters[key];
   },
 };
 

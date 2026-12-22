@@ -90,6 +90,9 @@ async function loadCompany(req, res) {
   return c;
 }
 
+// ---------- Comptabilité (sous-module) ----------
+router.use('/:id/accounting', require('./accounting')({ loadCompany, userName, logEvent }));
+
 // ---------- Métadonnées pour les formulaires ----------
 router.get('/meta', (req, res) => {
   const users = isSupervisor(req.user)
@@ -204,6 +207,8 @@ router.get('/:id/documents', asyncH(async (req, res) => {
   let docs = await store.listDocuments(c.id);
   const { q, rubrique, from, to } = req.query;
   if (rubrique) docs = docs.filter((d) => d.rubrique === rubrique);
+  if (req.query.folderId === 'root') docs = docs.filter((d) => !d.folderId);
+  else if (req.query.folderId) docs = docs.filter((d) => d.folderId === req.query.folderId);
   if (q) docs = docs.filter((d) => `${d.name} ${d.note || ''}`.toLowerCase().includes(String(q).toLowerCase()));
   if (from && isDate(from)) docs = docs.filter((d) => d.uploadedAt.slice(0, 10) >= from);
   if (to && isDate(to)) docs = docs.filter((d) => d.uploadedAt.slice(0, 10) <= to);
@@ -226,10 +231,17 @@ router.post('/:id/documents', (req, res, next) => {
   if (!C.UPLOAD.extensions[ext]) return res.status(400).json({ error: `Format non accepté (${Object.keys(C.UPLOAD.extensions).join(', ')}).` });
   if (!signatureOk(ext, req.file.buffer)) return res.status(400).json({ error: 'Le contenu du fichier ne correspond pas à son extension.' });
 
-  const requested = String(req.body.rubrique || '');
+  let requested = String(req.body.rubrique || '');
+  let folderId = null;
+  if (req.body.folderId) {
+    const folder = await store.get('company_folders', String(req.body.folderId));
+    if (!folder || folder.companyId !== c.id) return res.status(400).json({ error: 'Dossier de destination introuvable.' });
+    folderId = folder.id;
+    requested = folder.rubrique; // un document suit la rubrique de son dossier
+  }
   const rubrique = C.RUBRIQUE_IDS.includes(requested) ? requested : C.TO_CLASSIFY; // classement à confirmer si non précisé
   const doc = await store.addDocument({
-    companyId: c.id, name, rubrique, size: req.file.size, mime: C.UPLOAD.extensions[ext],
+    companyId: c.id, name, rubrique, folderId, size: req.file.size, mime: C.UPLOAD.extensions[ext],
     note: String(req.body.note || '').slice(0, 300), uploadedBy: req.user.id, uploadedAt: new Date().toISOString(),
   }, req.file.buffer);
   const where = rubrique === C.TO_CLASSIFY ? 'à classer' : `rubrique ${rubrique}`;
@@ -266,11 +278,92 @@ router.patch('/:id/documents/:docId', asyncH(async (req, res) => {
   if (!c) return;
   const d = await loadDocument(req, res, c);
   if (!d) return;
-  const rubrique = String(req.body?.rubrique || '');
-  if (!C.RUBRIQUE_IDS.includes(rubrique)) return res.status(400).json({ error: 'Rubrique invalide.' });
-  const updated = await store.updateDocument(d.id, { rubrique });
-  await logEvent(c.id, req.user, 'document_reclasse', `Document classé en rubrique ${rubrique} : ${d.name}`, { documentId: d.id });
+  const b = req.body || {};
+  const patch = {};
+  if (b.rubrique !== undefined) {
+    if (!C.RUBRIQUE_IDS.includes(String(b.rubrique))) return res.status(400).json({ error: 'Rubrique invalide.' });
+    patch.rubrique = String(b.rubrique);
+    if (b.folderId === undefined) patch.folderId = null; // changer de rubrique sort le document de son dossier
+  }
+  if (b.folderId !== undefined) {
+    if (b.folderId) {
+      const folder = await store.get('company_folders', String(b.folderId));
+      if (!folder || folder.companyId !== c.id) return res.status(400).json({ error: 'Dossier de destination introuvable.' });
+      if (folder.rubrique !== (patch.rubrique ?? d.rubrique)) return res.status(400).json({ error: 'Le dossier appartient à une autre rubrique.' });
+    }
+    patch.folderId = b.folderId || null;
+  }
+  if (!Object.keys(patch).length) return res.status(400).json({ error: 'Rien à modifier.' });
+  const updated = await store.updateDocument(d.id, patch);
+  const label = patch.rubrique ? `Document classé en rubrique ${patch.rubrique}` : 'Document déplacé';
+  await logEvent(c.id, req.user, 'document_reclasse', `${label} : ${d.name}`, { documentId: d.id });
   res.json({ ...updated, uploadedByName: userName(updated.uploadedBy) });
+}));
+
+// ---------- Dossiers (sous-dossiers d'une rubrique) ----------
+const MAX_FOLDER_DEPTH = 5;
+const cleanFolderName = (raw) => String(raw || '').normalize('NFC').replace(/[^\p{L}\p{N} ._()\-&'’]/gu, '_').replace(/\s+/g, ' ').trim().slice(0, 80);
+
+router.get('/:id/folders', asyncH(async (req, res) => {
+  const c = await loadCompany(req, res);
+  if (!c) return;
+  const folders = await store.find('company_folders', { companyId: c.id });
+  res.json(folders.sort((a, b) => a.name.localeCompare(b.name, 'fr')).map((f) => ({ id: f.id, name: f.name, rubrique: f.rubrique, parentId: f.parentId || null })));
+}));
+
+router.post('/:id/folders', asyncH(async (req, res) => {
+  const c = await loadCompany(req, res);
+  if (!c) return;
+  const name = cleanFolderName(req.body?.name);
+  if (!name || /^\.+$/.test(name)) return res.status(400).json({ error: 'Nom de dossier invalide.' });
+  const all = await store.find('company_folders', { companyId: c.id });
+  let rubrique = String(req.body?.rubrique || '');
+  const parentId = req.body?.parentId || null;
+  let depth = 1;
+  if (parentId) {
+    const parent = all.find((f) => f.id === parentId);
+    if (!parent) return res.status(400).json({ error: 'Dossier parent introuvable.' });
+    rubrique = parent.rubrique;
+    for (let p = parent; p; p = all.find((f) => f.id === p.parentId)) depth++;
+  }
+  if (!C.RUBRIQUE_IDS.includes(rubrique)) return res.status(400).json({ error: 'Rubrique invalide.' });
+  if (depth > MAX_FOLDER_DEPTH) return res.status(400).json({ error: `Profondeur maximale atteinte (${MAX_FOLDER_DEPTH} niveaux).` });
+  const clash = all.find((f) => f.rubrique === rubrique && (f.parentId || null) === parentId && f.name.toLowerCase() === name.toLowerCase());
+  if (clash) return res.status(200).json({ id: clash.id, name: clash.name, rubrique, parentId, existed: true }); // idempotent : utile pour l'import de dossiers
+  const folder = await store.insert('company_folders', { companyId: c.id, name, rubrique, parentId, createdBy: req.user.id, createdAt: new Date().toISOString() });
+  await logEvent(c.id, req.user, 'dossier_cree', `Dossier créé : ${name} (rubrique ${rubrique})`, { folderId: folder.id });
+  res.status(201).json({ id: folder.id, name, rubrique, parentId });
+}));
+
+router.patch('/:id/folders/:fid', asyncH(async (req, res) => {
+  const c = await loadCompany(req, res);
+  if (!c) return;
+  const f = await store.get('company_folders', req.params.fid);
+  if (!f || f.companyId !== c.id) return res.status(404).json({ error: 'Dossier introuvable.' });
+  const name = cleanFolderName(req.body?.name);
+  if (!name || /^\.+$/.test(name)) return res.status(400).json({ error: 'Nom de dossier invalide.' });
+  const siblings = await store.find('company_folders', { companyId: c.id });
+  if (siblings.some((x) => x.id !== f.id && x.rubrique === f.rubrique && (x.parentId || null) === (f.parentId || null) && x.name.toLowerCase() === name.toLowerCase())) {
+    return res.status(409).json({ error: 'Un dossier porte déjà ce nom ici.' });
+  }
+  await store.patch('company_folders', f.id, { name });
+  await logEvent(c.id, req.user, 'dossier_renomme', `Dossier renommé : ${f.name} → ${name}`, { folderId: f.id });
+  res.json({ id: f.id, name, rubrique: f.rubrique, parentId: f.parentId || null });
+}));
+
+router.delete('/:id/folders/:fid', asyncH(async (req, res) => {
+  const c = await loadCompany(req, res);
+  if (!c) return;
+  const f = await store.get('company_folders', req.params.fid);
+  if (!f || f.companyId !== c.id) return res.status(404).json({ error: 'Dossier introuvable.' });
+  if (!isSupervisor(req.user) && f.createdBy !== req.user.id) return res.status(403).json({ error: 'Seul son créateur ou un responsable peut supprimer ce dossier.' });
+  const [subs, docs] = await Promise.all([store.find('company_folders', { companyId: c.id }), store.listDocuments(c.id)]);
+  if (subs.some((x) => x.parentId === f.id) || docs.some((d) => d.folderId === f.id)) {
+    return res.status(409).json({ error: 'Le dossier n’est pas vide : déplacez ou supprimez son contenu d’abord.' });
+  }
+  await store.remove('company_folders', f.id);
+  await logEvent(c.id, req.user, 'dossier_supprime', `Dossier supprimé : ${f.name}`, { folderId: f.id });
+  res.json({ ok: true });
 }));
 
 router.delete('/:id/documents/:docId', asyncH(async (req, res) => {

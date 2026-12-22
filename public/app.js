@@ -235,7 +235,7 @@
   // ---------- Entreprises clientes ----------
   let meta = null;
   const getMeta = async () => (meta ||= await api('/companies/meta'));
-  let coState = { tab: 'dossier', rub: null };
+  let coState = { tab: 'dossier', rub: null, folder: null };
   const STATUS_CLS = { en_creation: 'a_valider', actif: 'terminee', en_attente: 'en_attente', archive: 'a_faire' };
   const fmtSize = (n) => (n < 1024 ? `${n} o` : n < 1048576 ? `${Math.round(n / 1024)} Ko` : `${(n / 1048576).toFixed(1)} Mo`);
   const fmtDT = (iso) => new Date(iso).toLocaleString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -291,7 +291,7 @@
       let t; $('#co-q').oninput = () => { clearTimeout(t); t = setTimeout(draw, 250); };
       $('#co-status').onchange = draw;
       if ($('#co-add')) $('#co-add').onclick = () => go('companyForm');
-      $('#view').onclick = (e) => { const r = e.target.closest('tr[data-co]'); if (r) { coState = { tab: 'dossier', rub: null }; go('company', r.dataset.co); } };
+      $('#view').onclick = (e) => { const r = e.target.closest('tr[data-co]'); if (r) { coState = { tab: 'dossier', rub: null, folder: null }; go('company', r.dataset.co); } };
     },
 
     async companyForm(id) {
@@ -329,84 +329,175 @@
         try {
           const r = id ? await api(`/companies/${enc(id)}`, { method: 'PATCH', body }) : await api('/companies', { method: 'POST', body });
           toast(id ? 'Entreprise mise à jour.' : 'Dossier numérique créé.');
-          coState = { tab: 'dossier', rub: null }; go('company', r.id);
+          coState = { tab: 'dossier', rub: null, folder: null }; go('company', r.id);
         } catch (err) { toast(err.message); }
       };
     },
 
     async company(id) {
-      const [c, m] = await Promise.all([api(`/companies/${enc(id)}`), getMeta()]);
+      const [c, m, folders] = await Promise.all([api(`/companies/${enc(id)}`), getMeta(), api(`/companies/${enc(id)}/folders`)]);
       $('#view-title').textContent = c.name;
       const rubLabel = (r) => (r === m.toClassify ? 'À classer' : `${r} — ${m.rubriques.find((x) => x.id === r)?.label || r}`);
       const rubOptions = m.rubriques.map((r) => `<option value="${esc(r.id)}">${esc(r.id)} — ${esc(r.label)}</option>`).join('');
+      const tabs = [['dossier', 'Dossier numérique'], ...(me.role !== 'assistant' ? [['compta', 'Comptabilité']] : []), ['infos', 'Informations'], ['history', 'Historique']];
+      if (!tabs.some(([k]) => k === coState.tab)) coState.tab = 'dossier';
+      const folderById = new Map(folders.map((f) => [f.id, f]));
+      const chain = (fid) => { const out = []; for (let f = folderById.get(fid); f; f = folderById.get(f.parentId)) out.unshift(f); return out; };
+      const pathOf = (fid) => chain(fid).map((f) => f.name).join(' / ');
+      if (coState.folder && !folderById.has(coState.folder)) coState.folder = null;
+      const inRub = () => coState.rub && coState.rub !== m.toClassify;
+
       $('#view').innerHTML = `
         <p><button class="link" id="back">← Entreprises clientes</button></p>
         <div class="card co-head"><div><h2 style="font-size:20px;margin:0">${esc(c.name)}</h2>
           <p class="muted" style="margin:4px 0 0">${esc(c.legalForm)} · ${esc(c.sector || 'Secteur non renseigné')} · ${esc(c.countryName)} · ${esc(c.currency)}</p></div>
           <div><span class="pill ${STATUS_CLS[c.status]}">${esc(c.statusLabel)}</span> ${c.permissions.edit ? '<button class="btn small" id="co-edit">Modifier</button>' : ''}</div></div>
         ${c.missingInfo.length ? `<div class="alert warning" style="margin-top:12px">Informations à compléter : ${esc(c.missingInfo.join(', '))}.</div>` : ''}
-        <div class="tabs" id="tabs">${[['dossier', 'Dossier numérique'], ['infos', 'Informations'], ['history', 'Historique']].map(([k, l]) => `<button data-tab="${k}" class="${coState.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <div class="tabs" id="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${coState.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
         <div id="tab"></div>`;
       $('#back').onclick = () => go('companies');
       if ($('#co-edit')) $('#co-edit').onclick = () => go('companyForm', id);
       $('#tabs').onclick = (e) => { const b = e.target.closest('button[data-tab]'); if (b) { coState.tab = b.dataset.tab; document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x === b)); drawTab(); } };
 
       async function drawDocs() {
+        const searching = ['q', 'from', 'to'].some((k) => $(`#d-${k}`)?.value);
         const p = new URLSearchParams();
         if (coState.rub) p.set('rubrique', coState.rub);
+        if (inRub() && !searching) p.set('folderId', coState.folder || 'root');
         ['q', 'from', 'to'].forEach((k) => { const v = $(`#d-${k}`)?.value; if (v) p.set(k, v); });
         const docs = await api(`/companies/${enc(id)}/documents?${p}`);
-        $('#docs').innerHTML = docs.map((d) => `<li class="row"><div class="grow"><span class="title">${esc(d.name)}</span>
-          <small>${esc(rubLabel(d.rubrique))} · ${esc(fmtSize(d.size))} · ${esc(d.uploadedByName)} · ${esc(fmtDT(d.uploadedAt))}${d.note ? ` · ${esc(d.note)}` : ''}</small></div>
-          ${d.rubrique === m.toClassify ? `<select data-reclass="${esc(d.id)}" aria-label="Classer"><option value="">Classer dans…</option>${rubOptions}</select>` : ''}
+        $('#docs').innerHTML = docs.map((d) => {
+          const sameRub = folders.filter((f) => f.rubrique === d.rubrique);
+          const move = d.rubrique !== m.toClassify && (sameRub.length || d.folderId)
+            ? `<select data-move="${esc(d.id)}" aria-label="Déplacer"><option value="">Déplacer vers…</option><option value="root">(racine de la rubrique)</option>${sameRub.map((f) => `<option value="${esc(f.id)}">${esc(pathOf(f.id))}</option>`).join('')}</select>` : '';
+          return `<li class="row"><div class="grow"><span class="title">${esc(d.name)}</span>
+          <small>${esc(rubLabel(d.rubrique))}${d.folderId ? ` / ${esc(pathOf(d.folderId))}` : ''} · ${esc(fmtSize(d.size))} · ${esc(d.uploadedByName)} · ${esc(fmtDT(d.uploadedAt))}${d.note ? ` · ${esc(d.note)}` : ''}</small></div>
+          ${d.rubrique === m.toClassify ? `<select data-reclass="${esc(d.id)}" aria-label="Classer"><option value="">Classer dans…</option>${rubOptions}</select>` : move}
           <button class="btn small" data-dl="${esc(d.id)}" data-name="${esc(d.name)}">Télécharger</button>
-          ${c.permissions.deleteDocuments ? `<button class="btn small" data-del="${esc(d.id)}">Supprimer</button>` : ''}</li>`).join('') || '<li class="muted">Aucun document.</li>';
+          ${c.permissions.deleteDocuments ? `<button class="btn small" data-del="${esc(d.id)}">Supprimer</button>` : ''}</li>`;
+        }).join('') || `<li class="muted">${searching ? 'Aucun document ne correspond.' : 'Aucun document ici.'}</li>`;
+      }
+
+      // Import d'un dossier entier de l'ordinateur : recrée l'arborescence et envoie les fichiers.
+      async function importDir(fileList) {
+        const SKIP = /^(\.|~\$|thumbs\.db$|desktop\.ini$|autorun\.inf$)/i;
+        const allowed = new Set(m.upload.extensions);
+        const todo = []; const skipped = { hidden: 0, format: 0, size: 0 };
+        for (const f of [...fileList]) {
+          const rel = (f.webkitRelativePath || f.name).split('/');
+          const fname = rel.pop();
+          if (SKIP.test(fname) || rel.some((p) => p.startsWith('.'))) { skipped.hidden++; continue; }
+          if (!fname.includes('.') || !allowed.has(fname.split('.').pop().toLowerCase())) { skipped.format++; continue; }
+          if (f.size > m.upload.maxBytes) { skipped.size++; continue; }
+          todo.push({ f, dirs: rel });
+        }
+        if (!todo.length) return toast('Aucun fichier importable dans ce dossier (formats acceptés ou taille).');
+        if (todo.length > 300) return toast('Plus de 300 fichiers : importez le dossier en plusieurs fois.');
+        const dest = coState.folder ? `${rubLabel(coState.rub)} / ${pathOf(coState.folder)}` : rubLabel(coState.rub);
+        if (!confirm(`Importer ${todo.length} fichier(s) et leurs sous-dossiers dans « ${dest} » ?`)) return;
+        const status = $('#imp-status'); const ids = new Map(); const errors = []; let ok = 0;
+        const ensure = async (parts) => {
+          let parent = coState.folder || null; let key = '';
+          for (const name of parts) {
+            key += `/${name}`;
+            if (!ids.has(key)) ids.set(key, (await api(`/companies/${enc(id)}/folders`, { method: 'POST', body: { name, rubrique: coState.rub, parentId: parent } })).id);
+            parent = ids.get(key);
+          }
+          return parent;
+        };
+        for (const [i, { f, dirs }] of todo.entries()) {
+          status.textContent = `Import en cours… ${i + 1} / ${todo.length}`;
+          try {
+            const folderId = await ensure(dirs);
+            const fd = new FormData(); fd.append('rubrique', coState.rub); if (folderId) fd.append('folderId', folderId); fd.append('file', f);
+            await apiForm(`/companies/${enc(id)}/documents`, fd); ok++;
+          } catch (err) { errors.push(`${f.name} : ${err.message}`); }
+        }
+        const ign = skipped.hidden + skipped.format + skipped.size;
+        toast(`${ok} fichier(s) importé(s)${ign ? ` · ${ign} ignoré(s) (format, taille ou fichier système)` : ''}${errors.length ? ` · ${errors.length} erreur(s) : ${errors.slice(0, 2).join(' ; ')}` : ''}`);
+        RENDER.company(id);
       }
 
       async function drawTab() {
         const tab = $('#tab');
         $('#view').onclick = null; $('#view').onchange = null;
+        tab.onclick = null; tab.onchange = null; tab.oninput = null; tab.onsubmit = null;
         if (coState.tab === 'dossier') {
           const counts = c.documentCounts;
+          const subs = inRub() ? folders.filter((f) => f.rubrique === coState.rub && (f.parentId || null) === (coState.folder || null)) : [];
+          const crumbs = inRub() ? `<nav class="crumbs"><button type="button" data-crumb="">${esc(rubLabel(coState.rub))}</button>${chain(coState.folder).map((f) => ` › <button type="button" data-crumb="${esc(f.id)}">${esc(f.name)}</button>`).join('')}</nav>` : '';
           tab.innerHTML = `
             <div class="rubs">${m.rubriques.map((r) => `<button type="button" class="rub ${coState.rub === r.id ? 'on' : ''}" data-rub="${esc(r.id)}" title="${esc(r.hint)}"><b>${esc(r.id)}</b><span>${esc(r.label)}</span><small>${counts[r.id] || 0} document(s)</small></button>`).join('')}
               ${counts[m.toClassify] ? `<button type="button" class="rub warn ${coState.rub === m.toClassify ? 'on' : ''}" data-rub="${esc(m.toClassify)}"><b>?</b><span>À classer</span><small>${counts[m.toClassify]} document(s) à confirmer</small></button>` : ''}</div>
             <div class="card" style="margin-top:14px">
               <h2>${coState.rub ? esc(rubLabel(coState.rub)) : 'Tous les documents'}</h2>
+              ${crumbs}
+              ${inRub() ? `<div class="filters"><button class="btn small" id="f-new" type="button">+ Nouveau dossier</button>
+                <button class="btn small" id="f-imp" type="button">Importer un dossier de l’ordinateur</button>
+                <input id="up-dir" type="file" webkitdirectory multiple hidden><small class="muted" id="imp-status"></small></div>
+                ${subs.length ? `<div class="folders">${subs.map((f) => `<div class="folder" data-folder="${esc(f.id)}" tabindex="0"><span class="ico" aria-hidden="true">📁</span><span class="nm">${esc(f.name)}</span>
+                  <span class="acts"><button type="button" data-fren="${esc(f.id)}" title="Renommer" aria-label="Renommer">✎</button><button type="button" data-fdel="${esc(f.id)}" title="Supprimer" aria-label="Supprimer">✕</button></span></div>`).join('')}</div>` : ''}` : ''}
               <div class="filters"><input id="d-q" type="search" placeholder="Rechercher par nom ou note…"><label class="inline">Du <input id="d-from" type="date"></label><label class="inline">au <input id="d-to" type="date"></label>
                 ${coState.rub ? '<button class="btn small" id="d-all">Voir toutes les rubriques</button>' : ''}</div>
-              <form id="up-form" class="filters"><select id="up-rub"><option value="">À classer plus tard</option>${rubOptions}</select>
+              <form id="up-form" class="filters">${inRub() ? '' : `<select id="up-rub"><option value="">À classer plus tard</option>${rubOptions}</select>`}
                 <input id="up-file" type="file" multiple accept="${m.upload.extensions.map((x) => `.${x}`).join(',')}" required>
                 <button class="btn primary small" type="submit">Importer</button>
                 <small class="muted">Max. ${m.upload.maxBytes / 1048576} Mo par fichier (${esc(m.upload.extensions.join(', '))})</small></form>
               <ul class="list" id="docs"></ul></div>`;
-          if (coState.rub && coState.rub !== m.toClassify) $('#up-rub').value = coState.rub;
           await drawDocs();
           let t; ['#d-q', '#d-from', '#d-to'].forEach((s) => { $(s).oninput = () => { clearTimeout(t); t = setTimeout(drawDocs, 250); }; });
-          if ($('#d-all')) $('#d-all').onclick = () => { coState.rub = null; RENDER.company(id); };
+          if ($('#d-all')) $('#d-all').onclick = () => { coState.rub = null; coState.folder = null; RENDER.company(id); };
           $('#up-form').onsubmit = async (e) => {
             e.preventDefault();
             const files = [...$('#up-file').files]; const errs = []; let ok = 0;
             for (const f of files) {
               if (f.size > m.upload.maxBytes) { errs.push(`${f.name} : trop volumineux`); continue; }
-              const fd = new FormData(); fd.append('rubrique', $('#up-rub').value); fd.append('file', f);
+              const fd = new FormData(); fd.append('rubrique', inRub() ? coState.rub : $('#up-rub').value);
+              if (inRub() && coState.folder) fd.append('folderId', coState.folder);
+              fd.append('file', f);
               try { await apiForm(`/companies/${enc(id)}/documents`, fd); ok++; } catch (err) { errs.push(err.message.startsWith(f.name) ? err.message : `${f.name} : ${err.message}`); }
             }
             toast(`${ok} document(s) importé(s)${errs.length ? ` · ${errs.join(' · ')}` : ''}`);
             if (ok) RENDER.company(id);
           };
+          if ($('#f-imp')) $('#f-imp').onclick = () => $('#up-dir').click();
+          if ($('#f-new')) $('#f-new').onclick = () => modal(`<h2>Nouveau dossier</h2><label>Nom du dossier<input name="name" required maxlength="80" autofocus></label>
+            <div class="modal-actions"><button class="btn" value="cancel">Annuler</button><button class="btn primary">Créer</button></div>`,
+          async (f) => { await api(`/companies/${enc(id)}/folders`, { method: 'POST', body: { name: f.name, rubrique: coState.rub, parentId: coState.folder } }); toast('Dossier créé.'); RENDER.company(id); });
           $('#view').onclick = async (e) => {
             const rub = e.target.closest('[data-rub]'); const dl = e.target.closest('[data-dl]'); const del = e.target.closest('[data-del]');
-            if (rub) { coState.rub = rub.dataset.rub; return RENDER.company(id); }
+            const fren = e.target.closest('[data-fren]'); const fdel = e.target.closest('[data-fdel]'); const fold = e.target.closest('[data-folder]'); const crumb = e.target.closest('[data-crumb]');
+            if (rub) { coState.rub = rub.dataset.rub; coState.folder = null; return RENDER.company(id); }
+            if (crumb) { coState.folder = crumb.dataset.crumb || null; return RENDER.company(id); }
+            if (fren) {
+              const f = folderById.get(fren.dataset.fren);
+              return modal(`<h2>Renommer le dossier</h2><label>Nom<input name="name" required maxlength="80" value="${esc(f.name)}"></label>
+                <div class="modal-actions"><button class="btn" value="cancel">Annuler</button><button class="btn primary">Renommer</button></div>`,
+              async (v) => { await api(`/companies/${enc(id)}/folders/${enc(f.id)}`, { method: 'PATCH', body: { name: v.name } }); RENDER.company(id); });
+            }
+            if (fdel) {
+              const f = folderById.get(fdel.dataset.fdel);
+              if (!confirm(`Supprimer le dossier « ${f.name} » ? Il doit être vide.`)) return;
+              try { await api(`/companies/${enc(id)}/folders/${enc(f.id)}`, { method: 'DELETE' }); toast('Dossier supprimé.'); RENDER.company(id); } catch (err) { toast(err.message); }
+              return;
+            }
+            if (fold) { coState.folder = fold.dataset.folder; return RENDER.company(id); }
             if (dl) { try { await downloadDoc(id, { id: dl.dataset.dl, name: dl.dataset.name }); } catch (err) { toast(err.message); } }
             if (del && confirm('Supprimer définitivement ce document ? L’opération sera inscrite dans l’historique.')) {
               try { await api(`/companies/${enc(id)}/documents/${enc(del.dataset.del)}`, { method: 'DELETE' }); toast('Document supprimé.'); RENDER.company(id); } catch (err) { toast(err.message); }
             }
           };
           $('#view').onchange = async (e) => {
-            const s = e.target.closest('[data-reclass]'); if (!s || !s.value) return;
-            try { await api(`/companies/${enc(id)}/documents/${enc(s.dataset.reclass)}`, { method: 'PATCH', body: { rubrique: s.value } }); toast('Document classé.'); RENDER.company(id); } catch (err) { toast(err.message); }
+            if (e.target.id === 'up-dir') { const files = e.target.files; return importDir(files); }
+            const s = e.target.closest('[data-reclass]'); const mv = e.target.closest('[data-move]');
+            if (s && s.value) {
+              try { await api(`/companies/${enc(id)}/documents/${enc(s.dataset.reclass)}`, { method: 'PATCH', body: { rubrique: s.value } }); toast('Document classé.'); RENDER.company(id); } catch (err) { toast(err.message); }
+            } else if (mv && mv.value) {
+              try { await api(`/companies/${enc(id)}/documents/${enc(mv.dataset.move)}`, { method: 'PATCH', body: { folderId: mv.value === 'root' ? null : mv.value } }); toast('Document déplacé.'); RENDER.company(id); } catch (err) { toast(err.message); }
+            }
           };
+        } else if (coState.tab === 'compta') {
+          await window.CB.accounting.render(tab, id, c);
         } else if (coState.tab === 'infos') {
           tab.innerHTML = `<div class="grid cols">${c.sections.map((s) => `<div class="card"><h2>${esc(s.label)}</h2><dl class="dl">${s.fields.map((f) => `<dt>${esc(f.label)}</dt><dd>${c[f.key] ? esc(c[f.key]) : '<span class="muted">—</span>'}</dd>`).join('')}</dl></div>`).join('')}
             <div class="card"><h2>Suivi</h2><dl class="dl"><dt>Responsable de mission</dt><dd>${esc(c.chefMissionName)}</dd><dt>Équipe affectée</dt><dd>${esc(c.teamNames.map((t) => t.name).join(', '))}</dd></dl>
@@ -419,6 +510,17 @@
       await drawTab();
     },
   });
+
+  // Passerelle pour les modules chargés séparément (comptabilité).
+  async function downloadPath(path, filename) {
+    const res = await fetch(`/api${path}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Téléchargement impossible.');
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url; a.download = filename; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+  window.CB = { api, esc, toast, modal, enc, fmtDT, fmtDate, fmtSize, downloadPath, me: () => me };
 
   // ---------- Actions ----------
   async function changeStatus(id, status) {

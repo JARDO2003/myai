@@ -92,6 +92,40 @@ const store = {
     const ref = await col('company_events').add(e);
     return { id: ref.id, ...e };
   },
+
+  // ---- Accès générique (dossiers, comptabilité) ----
+  async find(name, where = {}) {
+    let q = col(name);
+    for (const [k, v] of Object.entries(where)) q = q.where(k, '==', v);
+    return (await q.get()).docs.map(fromSnap);
+  },
+  async get(name, id) {
+    const s = await col(name).doc(id).get();
+    return s.exists ? fromSnap(s) : null;
+  },
+  async insert(name, data) {
+    const ref = col(name).doc();
+    await ref.set(data);
+    return { id: ref.id, ...data };
+  },
+  async patch(name, id, patch) {
+    const ref = col(name).doc(id);
+    await ref.update(patch);
+    return fromSnap(await ref.get());
+  },
+  async remove(name, id) {
+    await col(name).doc(id).delete();
+  },
+  // Compteur séquentiel atomique (numérotation des écritures).
+  async nextSeq(key) {
+    const ref = col('counters').doc(key.replace(/[/]/g, '_'));
+    return fdb.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const next = (snap.exists ? snap.data().value : 0) + 1;
+      tx.set(ref, { value: next });
+      return next;
+    });
+  },
 };
 
 module.exports = store;

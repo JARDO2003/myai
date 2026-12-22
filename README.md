@@ -43,3 +43,22 @@ Sans `FIREBASE_SERVICE_ACCOUNT`, le stockage est local (éphémère sur Vercel).
 4. Publier `firestore.rules` et `storage.rules` (accès direct refusé : tout passe par le backend).
 La config web Firebase (`apiKey`, `appId`...) n'est pas utilisée : le serveur utilise le compte de service.
 Les utilisateurs et les tâches restent dans le stockage local pour l'instant : à migrer avec l'authentification Firebase.
+
+## Dossiers et comptabilité (nouveau)
+
+**Dossier numérique** : dans chaque entreprise, créer des dossiers et sous-dossiers (5 niveaux max), déplacer des documents, importer un dossier entier du réseau (bouton « Importer un dossier » ; fichiers système ignorés, 300 fichiers max, 4 Mo par fichier sur Vercel).
+
+**Comptabilité** (onglet « Comptabilité », invisible pour l'assistant) :
+- plan comptable propre à chaque entreprise (modèle de départ SYSCOHADA **à faire valider par le cabinet**, ou plan vide), journaux, exercices ;
+- saisie en partie double, brouillon puis validation (numérotation `JNL-AAAA-00001`), écritures validées non modifiables (correction par extourne) ;
+- grand livre, balance, journal : calculés automatiquement à partir des écritures validées, exports CSV, impression ;
+- contrôles automatiques (déséquilibres, soldes anormaux, pièces manquantes, doublons) ;
+- assistant IA : propose une écriture à partir d'un texte ou d'une pièce (PDF/image). **Jamais enregistrée automatiquement**, validation humaine obligatoire. Les calculs n'utilisent jamais l'IA.
+- clôture : chef de mission / chef de cabinet ; réouverture : chef de cabinet seul.
+
+Montants en entiers (XOF sans décimale). Non inclus pour l'instant : bilan, compte de résultat, à-nouveaux automatiques.
+
+**Important** : sans Firebase, les données sont temporaires sur Vercel. Pour la production, configurer `FIREBASE_SERVICE_ACCOUNT` et `FIREBASE_STORAGE_BUCKET` dans les variables Vercel (jamais dans GitHub).
+
+## Tests
+`npm test` (moteur comptable + API, Gemini simulé).
